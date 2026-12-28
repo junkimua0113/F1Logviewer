@@ -1,510 +1,266 @@
-import React, { useRef, useEffect, useMemo, useState, useCallback } from 'react';
-import type { LocationData, Driver, LapData } from '../api/openf1';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Driver } from '../api/openf1.ts';
+import type { PlaybackClock } from '../lib/clock.ts';
+import type { LocationStore } from '../lib/locationStore.ts';
 
-interface TrackMapProps {
-  baseLocationData: LocationData[];
-  allLocations: Record<number, LocationData[]>;
+export interface CircuitPoint { x: number; y: number; sector: number }
+
+interface Props {
+  circuit: CircuitPoint[];
   drivers: Driver[];
-  smoothTimeMs?: number;
-  laps: LapData[];
+  store: LocationStore;
+  clock: PlaybackClock;
+  /** 順位順のドライバー番号。ラベルは上位から優先して配置する */
+  order: number[];
+  retired: Set<number>;
+  selected: number | null;
+  onSelect: (driver: number) => void;
 }
 
-export const TrackMap: React.FC<TrackMapProps> = ({ baseLocationData, allLocations, drivers, smoothTimeMs, laps }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const trackCanvasRef = useRef<HTMLCanvasElement>(null);
-  const carsCanvasRef = useRef<HTMLCanvasElement>(null);
-  
-  const [dimensions, setDimensions] = useState({ width: 0, height: 0, dpr: 1 });
-  
-  // Interactive zoom & pan state
-  const [zoomLevel, setZoomLevel] = useState<number>(1);
-  const [panOffset, setPanOffset] = useState<{ x: number, y: number }>({ x: 0, y: 0 });
-  const isDraggingRef = useRef(false);
-  const dragStartRef = useRef<{ x: number, y: number }>({ x: 0, y: 0 });
+const SECTOR_COLORS = ['#ff4b4b', '#3d9bff', '#ffd93d'];
+const PADDING = 44;
 
-  // Handle Resize using ResizeObserver
+export function TrackMap({ circuit, drivers, store, clock, order, retired, selected, onSelect }: Props) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLCanvasElement>(null);
+  const carsRef = useRef<HTMLCanvasElement>(null);
+  const dotsRef = useRef<{ d: number; x: number; y: number }[]>([]);
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [turn, setTurn] = useState<number | null>(null); // null = 自動
+  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+
   useEffect(() => {
-    if (!containerRef.current) return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          setDimensions({
-            width,
-            height,
-            dpr: window.devicePixelRatio || 1
-          });
-        }
-      }
-    });
-
-    observer.observe(containerRef.current);
-    return () => observer.disconnect();
+    const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height }));
+    ro.observe(boxRef.current!);
+    return () => ro.disconnect();
   }, []);
 
-  // 1. Find the best valid lap across ALL drivers to extract clean circuit layout
-  const { referenceLap, trackLocationData } = useMemo(() => {
-    let bestLap: LapData | null = null;
-    let bestLocs: LocationData[] | null = null;
-    
-    for (const driver of drivers) {
-      const locs = allLocations[driver.driver_number];
-      if (!locs || locs.length < 100) continue;
-      
-      const driverLaps = laps.filter(l => l.driver_number === driver.driver_number);
-      
-      // Look for laps with sector times first
-      const validLaps = driverLaps.filter(l => 
-        !l.is_pit_out_lap && 
-        l.duration_sector_1 && 
-        l.duration_sector_2 && 
-        l.duration_sector_3 &&
-        l.lap_duration &&
-        l.lap_duration > 50 &&
-        l.lap_duration < 200
-      );
-      
-      if (validLaps.length > 0) {
-        validLaps.sort((a, b) => (a.lap_duration || 9999) - (b.lap_duration || 9999));
-        const candidateLap = validLaps[0];
-        
-        if (!bestLap || (candidateLap.lap_duration || 9999) < (bestLap.lap_duration || 9999)) {
-          bestLap = candidateLap;
-          bestLocs = locs;
-        }
-      } else if (!bestLap) {
-        // Fallback: any lap with valid duration
-        const fallbackLaps = driverLaps.filter(l => 
-          !l.is_pit_out_lap && 
-          l.lap_duration && 
-          l.lap_duration > 50 && 
-          l.lap_duration < 200
-        ).sort((a, b) => (a.lap_duration || 9999) - (b.lap_duration || 9999));
-
-        if (fallbackLaps.length > 0) {
-          bestLap = fallbackLaps[0];
-          bestLocs = locs;
-        }
+  const project = useMemo(() => {
+    if (circuit.length < 2 || !size.w || !size.h) return null;
+    const fit = (deg: number) => {
+      const c = Math.cos((deg * Math.PI) / 180);
+      const s = Math.sin((deg * Math.PI) / 180);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of circuit) {
+        const x = p.x * c - p.y * s;
+        const y = -(p.x * s + p.y * c);
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
       }
-    }
-    
-    return { 
-      referenceLap: bestLap, 
-      trackLocationData: bestLocs || baseLocationData 
+      const scale = Math.min((size.w - PADDING * 2) / (x1 - x0), (size.h - PADDING * 2) / (y1 - y0));
+      return { c, s, scale, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
     };
-  }, [allLocations, laps, drivers, baseLocationData]);
-
-  // 2. Extract exactly 1 lap of coordinates for the circuit layout
-  const { circuitPoints, s1_end, s2_end, s3_end, hasSectors } = useMemo(() => {
-    if (!trackLocationData || trackLocationData.length === 0) {
-      return { circuitPoints: [], s1_end: 0, s2_end: 0, s3_end: 0, hasSectors: false };
+    let f = fit(turn ?? 0);
+    if (turn === null) {
+      const side = fit(90);
+      if (side.scale > f.scale) f = side;
     }
+    const k = Math.max(f.scale, 1e-6) * view.zoom;
+    return (x: number, y: number): [number, number] => [
+      size.w / 2 + view.x + (x * f.c - y * f.s - f.cx) * k,
+      size.h / 2 + view.y + (-(x * f.s + y * f.c) - f.cy) * k,
+    ];
+  }, [circuit, size, turn, view]);
 
-    // Try extracting via referenceLap with sectors
-    if (referenceLap && referenceLap.duration_sector_1 && referenceLap.duration_sector_2 && referenceLap.duration_sector_3) {
-      const startTime = new Date(referenceLap.date_start).getTime();
-      const s1 = startTime + referenceLap.duration_sector_1 * 1000;
-      const s2 = s1 + referenceLap.duration_sector_2 * 1000;
-      const s3 = s2 + referenceLap.duration_sector_3 * 1000;
-
-      const pts = trackLocationData.filter(p => {
-        if (p.x === 0 && p.y === 0) return false;
-        const t = new Date(p.date).getTime();
-        return t >= startTime && t <= s3 + 1200;
-      });
-
-      if (pts.length > 50) {
-        return {
-          circuitPoints: pts,
-          s1_end: s1,
-          s2_end: s2,
-          s3_end: s3,
-          hasSectors: true
-        };
-      }
-    }
-
-    // Fallback: extract single lap duration without sectors
-    if (referenceLap && referenceLap.lap_duration && referenceLap.date_start) {
-      const startTime = new Date(referenceLap.date_start).getTime();
-      const endTime = startTime + referenceLap.lap_duration * 1000;
-
-      const pts = trackLocationData.filter(p => {
-        if (p.x === 0 && p.y === 0) return false;
-        const t = new Date(p.date).getTime();
-        return t >= startTime && t <= endTime + 1000;
-      });
-
-      if (pts.length > 50) {
-        return {
-          circuitPoints: pts,
-          s1_end: 0,
-          s2_end: 0,
-          s3_end: 0,
-          hasSectors: false
-        };
-      }
-    }
-
-    // Secondary Fallback: take a clean slice of ~600 continuous moving points (never draw all 40,000 points!)
-    const cleanPoints = trackLocationData.filter(p => p.x !== 0 || p.y !== 0);
-    const sliceCount = Math.min(600, cleanPoints.length);
-    const startIdx = Math.floor(cleanPoints.length * 0.3); // Mid-session points are cleanest
-    const sliced = cleanPoints.slice(startIdx, startIdx + sliceCount);
-
-    return {
-      circuitPoints: sliced.length > 50 ? sliced : cleanPoints.slice(0, 500),
-      s1_end: 0,
-      s2_end: 0,
-      s3_end: 0,
-      hasSectors: false
-    };
-  }, [trackLocationData, referenceLap]);
-
-  // 3. Accurately calculate bounds from the actual circuitPoints (so the track fills the canvas!)
-  const bounds = useMemo(() => {
-    if (!circuitPoints || circuitPoints.length === 0) return null;
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-
-    for (let i = 0; i < circuitPoints.length; i++) {
-      const { x, y } = circuitPoints[i];
-      if (x === 0 && y === 0) continue;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    }
-
-    if (!isFinite(minX) || !isFinite(maxX) || minX === maxX || minY === maxY) return null;
-
-    return {
-      minX,
-      maxX,
-      minY,
-      maxY,
-      width: maxX - minX,
-      height: maxY - minY
-    };
-  }, [circuitPoints]);
-
-  // 4. Transform coordinates mapper with Zoom & Pan support
-  const getMapCoords = useMemo(() => {
-    if (!bounds || dimensions.width === 0 || dimensions.height === 0) return null;
-    const padding = 50;
-    const cw = dimensions.width - padding * 2;
-    const ch = dimensions.height - padding * 2;
-    
-    // Base scale to fit circuit perfectly within canvas
-    const baseScale = Math.min(cw / bounds.width, ch / bounds.height);
-    const scale = baseScale * zoomLevel;
-
-    // Center of circuit
-    const circuitCenterX = bounds.minX + bounds.width / 2;
-    const circuitCenterY = bounds.minY + bounds.height / 2;
-
-    // Center of canvas
-    const canvasCenterX = dimensions.width / 2 + panOffset.x;
-    const canvasCenterY = dimensions.height / 2 + panOffset.y;
-
-    return {
-      mapX: (x: number) => canvasCenterX + (x - circuitCenterX) * scale,
-      mapY: (y: number) => canvasCenterY - (y - circuitCenterY) * scale,
-      scale
-    };
-  }, [bounds, dimensions, zoomLevel, panOffset]);
-
-  // Layer 1: Draw Track (runs when circuit data, bounds, dimensions, or zoom/pan changes)
+  // コース(静的レイヤー)
   useEffect(() => {
-    const canvas = trackCanvasRef.current;
-    if (!canvas || !bounds || !getMapCoords || circuitPoints.length === 0) return;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const { width, height, dpr } = dimensions;
-    if (width === 0 || height === 0) return;
-
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, width, height);
-
-    const { mapX, mapY } = getMapCoords;
-
-    const drawSegment = (points: LocationData[], color: string) => {
-      if (points.length < 2) return;
+    const ctx = prepare(trackRef.current, size);
+    if (!ctx || !project) return;
+    const pts = circuit.map(p => project(p.x, p.y));
+    const closed = [...pts, pts[0]];
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const [width, color] of [[15, '#3b414d'], [11, '#14161b']] as const) {
       ctx.beginPath();
+      smooth(ctx, closed);
+      ctx.lineWidth = width;
       ctx.strokeStyle = color;
-      ctx.lineWidth = 6;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      
-      let isFirst = true;
-      let lastTime = 0;
-      
-      for (let i = 0; i < points.length; i++) {
-        const p = points[i];
-        if (p.x === 0 && p.y === 0) {
-          isFirst = true;
-          continue;
-        }
-
-        const t = new Date(p.date).getTime();
-        // Break line if data gap is > 2000ms
-        if (!isFirst && (t - lastTime > 2000)) {
-          isFirst = true;
-        }
-
-        if (isFirst) {
-          ctx.moveTo(mapX(p.x), mapY(p.y));
-          isFirst = false;
-        } else {
-          ctx.lineTo(mapX(p.x), mapY(p.y));
-        }
-        
-        lastTime = t;
-      }
       ctx.stroke();
-    };
-
-    if (hasSectors) {
-      const s1_pts: LocationData[] = [];
-      const s2_pts: LocationData[] = [];
-      const s3_pts: LocationData[] = [];
-      
-      for (let i = 0; i < circuitPoints.length; i++) {
-        const p = circuitPoints[i];
-        const t = new Date(p.date).getTime();
-        if (t <= s1_end) {
-          s1_pts.push(p);
-        } else if (t <= s2_end) {
-          if (s2_pts.length === 0 && s1_pts.length > 0) s2_pts.push(s1_pts[s1_pts.length - 1]);
-          s2_pts.push(p);
-        } else {
-          if (s3_pts.length === 0 && s2_pts.length > 0) s3_pts.push(s2_pts[s2_pts.length - 1]);
-          s3_pts.push(p);
-        }
-      }
-      
-      drawSegment(s1_pts, '#ff2a2a'); // Sector 1: Red
-      drawSegment(s2_pts, '#2a8cff'); // Sector 2: Blue
-      drawSegment(s3_pts, '#ffea00'); // Sector 3: Yellow
-    } else {
-      drawSegment(circuitPoints, '#00d2ff'); // Single clean lap fallback in bright cyan
     }
-  }, [circuitPoints, bounds, dimensions, getMapCoords, hasSectors, s1_end, s2_end, s3_end]);
-
-  // Layer 2: Draw Cars (runs every frame during animation)
-  useEffect(() => {
-    const canvas = carsCanvasRef.current;
-    if (!canvas || !getMapCoords || smoothTimeMs === undefined) return;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const { width, height, dpr } = dimensions;
-    if (width === 0 || height === 0) return;
-
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, width, height);
-
-    const { mapX, mapY } = getMapCoords;
-    const targetTime = smoothTimeMs;
-
-    drivers.forEach(driver => {
-      const locs = allLocations[driver.driver_number];
-      if (!locs || locs.length === 0) return;
-
-      const locResult = getInterpolatedLocation(locs, targetTime);
-      if (!locResult) return;
-
-      const cx = mapX(locResult.x);
-      const cy = mapY(locResult.y);
-      const dColor = `#${driver.team_colour || 'e10600'}`;
-
-      ctx.save();
-      if (locResult.isInactive) {
-        ctx.globalAlpha = 0.3; // Dim out cars that are not currently running
-      }
-
+    ctx.font = '700 12px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const sector of [0, 1, 2]) {
+      const from = circuit.findIndex(p => p.sector === sector);
+      if (from < 0) continue;
+      let to = from;
+      while (to < circuit.length && circuit[to].sector === sector) to++;
+      const part = closed.slice(from, to + 1);
       ctx.beginPath();
-      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-      ctx.fillStyle = dColor;
-      ctx.fill();
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1.5;
+      smooth(ctx, part);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = SECTOR_COLORS[sector];
       ctx.stroke();
+      // セクター境界線
+      const [a, b] = [part[0], part[Math.min(2, part.length - 1)]];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const n = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+      ctx.beginPath();
+      ctx.moveTo(a[0] + n[0] * 12, a[1] + n[1] * 12);
+      ctx.lineTo(a[0] - n[0] * 12, a[1] - n[1] * 12);
+      ctx.lineWidth = sector === 0 ? 4 : 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      const mid = part[Math.floor(part.length / 2)];
+      const next = part[Math.min(Math.floor(part.length / 2) + 1, part.length - 1)];
+      const ml = Math.hypot(next[0] - mid[0], next[1] - mid[1]) || 1;
+      let nx = -(next[1] - mid[1]) / ml;
+      let ny = (next[0] - mid[0]) / ml;
+      // ラベルはコースの外側へ
+      if (nx * (mid[0] - size.w / 2) + ny * (mid[1] - size.h / 2) < 0) { nx = -nx; ny = -ny; }
+      ctx.fillStyle = SECTOR_COLORS[sector];
+      ctx.fillText(`S${sector + 1}`, mid[0] + nx * 26, mid[1] + ny * 26);
+    }
+  }, [circuit, project, size]);
 
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 11px monospace';
+  // 車両(毎フレーム)
+  useEffect(() => {
+    if (!project) return;
+    const byNumber = new Map(drivers.map(d => [d.driver_number, d]));
+    const queue = [...order].sort((a, b) => Number(b === selected) - Number(a === selected));
+    let raf = 0;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const ctx = prepare(carsRef.current, size);
+      if (!ctx) return;
+      const t = clock.now();
+      const dots: { d: number; x: number; y: number }[] = [];
+      for (const d of queue) {
+        const p = retired.has(d) ? null : store.at(d, t);
+        if (!p) continue;
+        const [x, y] = project(p.x, p.y);
+        dots.push({ d, x, y });
+      }
+      dotsRef.current = dots;
+      for (const { d, x, y } of [...dots].reverse()) {
+        const r = d === selected ? 9 : 7;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = `#${byNumber.get(d)?.team_colour || '888888'}`;
+        ctx.fill();
+        ctx.lineWidth = d === selected ? 3 : 1.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+      // 隊列でも読めるよう、空いている方向へラベルを置く。置けなければ省略
+      const used = dots.map(p => [p.x - 7, p.y - 7, p.x + 7, p.y + 7]);
       ctx.textAlign = 'center';
-      ctx.fillText(driver.name_acronym, cx, cy - 10);
+      ctx.textBaseline = 'middle';
+      for (const { d, x, y } of dots) {
+        const sel = d === selected;
+        const text = byNumber.get(d)?.name_acronym ?? String(d);
+        ctx.font = `700 ${sel ? 13 : 11}px Inter, system-ui, sans-serif`;
+        const hw = ctx.measureText(text).width / 2 + 3;
+        const spot = [[0, -18], [0, 18], [hw + 11, 0], [-hw - 11, 0], [hw + 8, -14], [-hw - 8, -14], [hw + 8, 14], [-hw - 8, 14]]
+          .map(([dx, dy]) => [x + dx - hw, y + dy - 7, x + dx + hw, y + dy + 7])
+          .find(b => !used.some(u => b[0] < u[2] && b[2] > u[0] && b[1] < u[3] && b[3] > u[1]));
+        if (!spot) continue;
+        used.push(spot);
+        ctx.fillStyle = sel ? '#ffffff' : 'rgba(15,17,21,.78)';
+        ctx.fillRect(spot[0], spot[1], spot[2] - spot[0], 14);
+        ctx.fillStyle = sel ? '#0f1115' : '#ffffff';
+        ctx.fillText(text, (spot[0] + spot[2]) / 2, spot[1] + 7.5);
+      }
+    };
+    draw();
+    return () => cancelAnimationFrame(raf);
+  }, [clock, drivers, order, project, retired, selected, size, store]);
 
-      ctx.restore();
-    });
-  }, [allLocations, drivers, smoothTimeMs, dimensions, getMapCoords]);
-
-  // Mouse wheel zoom
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
-    setZoomLevel(prev => Math.min(Math.max(prev * zoomFactor, 0.5), 10));
+  // Reactの onWheel は passive で preventDefault できないため直接登録する
+  useEffect(() => {
+    const box = boxRef.current!;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = box.getBoundingClientRect();
+      const px = e.clientX - rect.left - rect.width / 2;
+      const py = e.clientY - rect.top - rect.height / 2;
+      setView(v => {
+        const zoom = Math.min(10, Math.max(0.5, v.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+        const k = zoom / v.zoom; // カーソル位置を中心に拡大
+        return { zoom, x: px - (px - v.x) * k, y: py - (py - v.y) * k };
+      });
+    };
+    box.addEventListener('wheel', onWheel, { passive: false });
+    return () => box.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Mouse drag to pan
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    isDraggingRef.current = true;
-    dragStartRef.current = { x: e.clientX - panOffset.x, y: e.clientY - panOffset.y };
-  }, [panOffset]);
-
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    if (!isDraggingRef.current) return;
-    setPanOffset({
-      x: e.clientX - dragStartRef.current.x,
-      y: e.clientY - dragStartRef.current.y
-    });
-  }, []);
-
-  const handleMouseUp = useCallback(() => {
-    isDraggingRef.current = false;
-  }, []);
-
-  const resetView = () => {
-    setZoomLevel(1);
-    setPanOffset({ x: 0, y: 0 });
-  };
+  const zoomBy = (k: number) => setView(v => {
+    const zoom = Math.min(10, Math.max(0.5, v.zoom * k));
+    return { zoom, x: v.x * (zoom / v.zoom), y: v.y * (zoom / v.zoom) };
+  });
 
   return (
-    <div 
-      className="canvas-container" 
-      ref={containerRef} 
-      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', cursor: isDraggingRef.current ? 'grabbing' : 'grab' }}
-      onWheel={handleWheel}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
-    >
-      <canvas 
-        ref={trackCanvasRef} 
-        style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }} 
-      />
-      <canvas 
-        ref={carsCanvasRef} 
-        style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }} 
-      />
-      
-      {/* Zoom & Pan Controls Overlay */}
-      <div style={{
-        position: 'absolute',
-        top: 12,
-        right: 12,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        zIndex: 20
-      }}>
-        <button 
-          onClick={(e) => { e.stopPropagation(); setZoomLevel(prev => Math.min(prev * 1.25, 10)); }}
-          title="Zoom In"
-          style={{ width: 34, height: 34, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '18px', fontWeight: 'bold' }}
-        >
-          +
-        </button>
-        <button 
-          onClick={(e) => { e.stopPropagation(); setZoomLevel(prev => Math.max(prev * 0.8, 0.5)); }}
-          title="Zoom Out"
-          style={{ width: 34, height: 34, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '18px', fontWeight: 'bold' }}
-        >
-          -
-        </button>
-        <button 
-          onClick={(e) => { e.stopPropagation(); resetView(); }}
-          title="Reset View"
-          style={{ width: 34, height: 34, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px' }}
-        >
-          ⟲
-        </button>
+    <div className="map">
+      <div
+        ref={boxRef}
+        className="map-surface"
+        onPointerDown={e => {
+          if (e.button !== 0) return;
+          drag.current = { x: e.clientX, y: e.clientY, moved: false };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={e => {
+          const s = drag.current;
+          if (!s) return;
+          const dx = e.clientX - s.x;
+          const dy = e.clientY - s.y;
+          if (!s.moved && Math.hypot(dx, dy) < 4) return;
+          drag.current = { x: e.clientX, y: e.clientY, moved: true };
+          setView(v => ({ ...v, x: v.x + dx, y: v.y + dy }));
+        }}
+        onPointerUp={e => {
+          if (drag.current && !drag.current.moved) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const hit = dotsRef.current
+              .map(p => ({ d: p.d, r: Math.hypot(p.x - (e.clientX - rect.left), p.y - (e.clientY - rect.top)) }))
+              .sort((a, b) => a.r - b.r)[0];
+            if (hit && hit.r < 16) onSelect(hit.d);
+          }
+          drag.current = null;
+        }}
+        onPointerCancel={() => { drag.current = null; }}
+      >
+        <canvas ref={trackRef} />
+        <canvas ref={carsRef} />
       </div>
-
-      {/* Mini Hint */}
-      <div style={{
-        position: 'absolute',
-        bottom: 8,
-        right: 12,
-        fontSize: '11px',
-        color: 'var(--text-secondary)',
-        pointerEvents: 'none',
-        opacity: 0.7
-      }}>
-        Wheel: Zoom | Drag: Pan
+      {!project && <p className="map-empty">コース図は、最初の計測ラップが記録されると表示されます。</p>}
+      <div className="map-tools">
+        <button type="button" title="拡大" aria-label="拡大" onClick={() => zoomBy(1.25)}>+</button>
+        <button type="button" title="縮小" aria-label="縮小" onClick={() => zoomBy(0.8)}>−</button>
+        <button type="button" title="30度回転" aria-label="30度回転" onClick={() => setTurn(t => ((t ?? 0) + 30) % 360)}>↻</button>
+        <button
+          type="button"
+          title="表示をリセット"
+          aria-label="表示をリセット"
+          onClick={() => { setView({ zoom: 1, x: 0, y: 0 }); setTurn(null); }}
+        >⤢</button>
       </div>
     </div>
   );
-};
+}
 
-// Helper function to interpolate location between two data points for smooth animation
-function getInterpolatedLocation(locations: LocationData[], targetTime: number): { x: number, y: number, isInactive?: boolean } | null {
-  if (!locations || locations.length === 0) return null;
-  
-  let left = 0;
-  let right = locations.length - 1;
-  
-  const firstTime = new Date(locations[0].date).getTime();
-  const lastTime = new Date(locations[right].date).getTime();
-  
-  // Outside valid driving window
-  if (targetTime < firstTime) {
-    return { x: locations[0].x, y: locations[0].y, isInactive: true };
+function prepare(canvas: HTMLCanvasElement | null, { w, h }: { w: number; h: number }) {
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx || !w || !h) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const [pw, ph] = [Math.round(w * dpr), Math.round(h * dpr)];
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
   }
-  if (targetTime > lastTime) {
-    return { x: locations[right].x, y: locations[right].y, isInactive: true };
-  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return ctx;
+}
 
-  while (left <= right) {
-    const mid = Math.floor((left + right) / 2);
-    const midTime = new Date(locations[mid].date).getTime();
-    
-    if (midTime === targetTime) return { x: locations[mid].x, y: locations[mid].y };
-    if (midTime < targetTime) {
-      left = mid + 1;
-    } else {
-      right = mid - 1;
-    }
+/** 測位点の間を中点補間でなめらかに結ぶ */
+function smooth(ctx: CanvasRenderingContext2D, pts: [number, number][]) {
+  ctx.moveTo(...pts[0]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [x, y] = pts[i];
+    const [nx, ny] = pts[i + 1];
+    ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
   }
-  
-  const tBefore = locations[right];
-  const tAfter = locations[left];
-  
-  if (!tBefore || !tAfter) {
-    const fallback = tBefore || tAfter;
-    return { x: fallback.x, y: fallback.y };
-  }
-  
-  const timeBefore = new Date(tBefore.date).getTime();
-  const timeAfter = new Date(tAfter.date).getTime();
-  
-  if (timeAfter === timeBefore) return { x: tBefore.x, y: tBefore.y };
-  
-  // Data drop protection: if gap > 2500ms, don't float across infield, hold at last known position
-  if (timeAfter - timeBefore > 2500) {
-    const leftDiff = Math.abs(timeBefore - targetTime);
-    const rightDiff = Math.abs(timeAfter - targetTime);
-    const closest = leftDiff < rightDiff ? tBefore : tAfter;
-    return { x: closest.x, y: closest.y };
-  }
-  
-  const ratio = (targetTime - timeBefore) / (timeAfter - timeBefore);
-  
-  const interpX = tBefore.x + (tAfter.x - tBefore.x) * ratio;
-  const interpY = tBefore.y + (tAfter.y - tBefore.y) * ratio;
-  
-  return { x: interpX, y: interpY };
+  ctx.lineTo(...pts[pts.length - 1]);
 }
