@@ -19,6 +19,7 @@ interface Props {
 
 const SECTOR_COLORS = ['#ff4b4b', '#3d9bff', '#ffd93d'];
 const PADDING = 44;
+const TOOLS = 30; // 右端の操作ボタンの分だけコースを左へ寄せる
 
 export function TrackMap({ circuit, drivers, store, clock, order, retired, selected, onSelect }: Props) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -48,7 +49,7 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
         x0 = Math.min(x0, x); x1 = Math.max(x1, x);
         y0 = Math.min(y0, y); y1 = Math.max(y1, y);
       }
-      const scale = Math.min((size.w - PADDING * 2) / (x1 - x0), (size.h - PADDING * 2) / (y1 - y0));
+      const scale = Math.min((size.w - PADDING * 2 - TOOLS) / (x1 - x0), (size.h - PADDING * 2) / (y1 - y0));
       return { c, s, scale, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
     };
     let f = fit(turn ?? 0);
@@ -58,7 +59,7 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
     }
     const k = Math.max(f.scale, 1e-6) * view.zoom;
     return (x: number, y: number): [number, number] => [
-      size.w / 2 + view.x + (x * f.c - y * f.s - f.cx) * k,
+      (size.w - TOOLS) / 2 + view.x + (x * f.c - y * f.s - f.cx) * k,
       size.h / 2 + view.y + (-(x * f.s + y * f.c) - f.cy) * k,
     ];
   }, [circuit, size, turn, view]);

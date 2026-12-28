@@ -97,6 +97,10 @@ export interface SessionResult {
   dnf?: boolean;
   dns?: boolean;
   dsq?: boolean;
+  number_of_laps?: number | null;
+  /** レースは合計タイム、フリー走行はベスト。予選は [Q1, Q2, Q3] */
+  duration?: number | (number | null)[] | null;
+  gap_to_leader?: number | string | (number | string | null)[] | null;
 }
 
 // ローカルで `npm run dev` し、.env.local に OpenF1 の有料アカウントを設定した時だけ true (vite.config.ts)

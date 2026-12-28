@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { LIVE_ENABLED, RestrictedError, fetchRows } from './api/openf1.ts';
 import type { Session } from './api/openf1.ts';
 import { SessionView } from './components/SessionView.tsx';
+import { courseLabel, sessionLabel } from './lib/labels.ts';
 import './App.css';
 
 const FIRST_YEAR = 2023; // OpenF1 の提供開始年
@@ -28,6 +29,7 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [byYear, setByYear] = useState<Record<number, Session[]>>({});
   const [picked, setPicked] = useState<Session | null>(null);
+  const [view, setView] = useState<'replay' | 'result'>('replay');
   const [notice, setNotice] = useState('');
 
   const refresh = useCallback(async (target: number, follow: boolean) => {
@@ -71,10 +73,26 @@ export default function App() {
 
   const available = useMemo(() => (byYear[year] ?? []).filter(s => latestOf([s], now)), [byYear, year, now]);
 
+  // 開催が新しい順のコース一覧と、選択中のコースのセッション(開催順)
+  const courses = available.filter((s, i) => available.findIndex(x => x.meeting_key === s.meeting_key) === i);
+  const sessions = available.filter(s => s.meeting_key === picked?.meeting_key).reverse();
+
   const chooseYear = (y: number) => {
     setAuto(false);
     setYear(y);
     void refresh(y, false);
+  };
+
+  const choose = (s: Session) => {
+    setAuto(false);
+    setPicked(s);
+  };
+
+  // コースを変えても、見ていた種類のセッション(予選など)を保つ
+  const chooseCourse = (meeting: number) => {
+    const list = available.filter(s => s.meeting_key === meeting);
+    const next = list.find(s => s.session_name === picked?.session_name) ?? list.find(s => s.session_name === 'Race') ?? list[0];
+    if (next) choose(next);
   };
 
   return (
@@ -85,22 +103,33 @@ export default function App() {
           {Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => thisYear - i).map(y => <option key={y}>{y}</option>)}
         </select>
         <select
-          id="session"
-          aria-label="セッション"
-          value={picked?.session_key ?? ''}
-          disabled={!available.length}
-          onChange={e => {
-            setAuto(false);
-            setPicked(available.find(s => s.session_key === Number(e.target.value)) ?? null);
-          }}
+          id="course"
+          aria-label="コース"
+          value={picked?.meeting_key ?? ''}
+          disabled={!courses.length}
+          onChange={e => chooseCourse(Number(e.target.value))}
         >
-          {!available.length && <option value="">セッションなし</option>}
-          {available.map(s => (
-            <option key={s.session_key} value={s.session_key}>
-              {`${s.circuit_short_name}(${s.country_name}) ${s.session_name}`}
-            </option>
-          ))}
+          {!courses.length && <option value="">セッションなし</option>}
+          {courses.map(s => <option key={s.meeting_key} value={s.meeting_key}>{courseLabel(s)}</option>)}
         </select>
+        <div className="tabs" role="group" aria-label="セッション">
+          {sessions.map(s => (
+            <button
+              key={s.session_key}
+              type="button"
+              aria-pressed={s.session_key === picked?.session_key}
+              onClick={() => choose(s)}
+            >
+              {sessionLabel(s)}
+            </button>
+          ))}
+        </div>
+        {picked && (
+          <div className="tabs" role="group" aria-label="表示">
+            <button type="button" aria-pressed={view === 'replay'} onClick={() => setView('replay')}>リプレイ</button>
+            <button type="button" aria-pressed={view === 'result'} onClick={() => setView('result')}>結果</button>
+          </div>
+        )}
         <label className="auto">
           <input id="auto" type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
           最新を自動表示
@@ -108,7 +137,7 @@ export default function App() {
       </header>
       {notice && <p className="notice" role="status">{notice}</p>}
       {picked
-        ? <SessionView key={picked.session_key} session={picked} live={LIVE_ENABLED && inWindow(picked, now)} />
+        ? <SessionView key={picked.session_key} session={picked} view={view} live={LIVE_ENABLED && inWindow(picked, now)} />
         : <main className="blank">{notice ? '' : 'セッション一覧を読み込んでいます…'}</main>}
     </div>
   );

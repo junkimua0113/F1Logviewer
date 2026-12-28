@@ -6,7 +6,9 @@ import { CHUNK_MS, LocationStore } from '../lib/locationStore.ts';
 import { buildModel, leaderLaps, referenceLap, snapshot, trackStatus } from '../lib/timing.ts';
 import type { TimingModel, TrackStatus } from '../lib/timing.ts';
 import { useCarData, useCircuit, useSessionData } from '../lib/useSessionData.ts';
+import { sessionLabel } from '../lib/labels.ts';
 import { Leaderboard } from './Leaderboard.tsx';
+import { Results } from './Results.tsx';
 import { TelemetryChart } from './TelemetryChart.tsx';
 import { TrackMap } from './TrackMap.tsx';
 
@@ -31,7 +33,23 @@ function rangeOf(session: Session, m: TimingModel): [number, number] {
   return [min, max];
 }
 
-export function SessionView({ session, live }: { session: Session; live: boolean }) {
+function Loading() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setSlow(true), 5000);
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <main className="blank" role="status">
+      タイミングデータを読み込んでいます…
+      {slow && ' データ提供元の回数制限により、最大1分ほどかかることがあります。'}
+    </main>
+  );
+}
+
+interface Props { session: Session; live: boolean; view: 'replay' | 'result' }
+
+export function SessionView({ session, live, view }: Props) {
   const [store] = useState(() => new LocationStore(session.session_key));
   const [clock] = useState(() => new PlaybackClock());
   const { raw, loading, error } = useSessionData(session, live, store);
@@ -90,6 +108,11 @@ export function SessionView({ session, live }: { session: Session; live: boolean
     return () => { clearInterval(id); ctrl.abort(); };
   }, [ready, clock, store, live]);
 
+  // 結果を見ている間は再生を止める
+  useEffect(() => {
+    if (view === 'result' && clock.playing) clock.pause();
+  }, [view, clock]);
+
   // ライブ中はテレメトリーを20秒ごとに取り直す
   useEffect(() => {
     if (!live) return;
@@ -145,13 +168,15 @@ export function SessionView({ session, live }: { session: Session; live: boolean
   const hms = (d: Date) => d.toISOString().slice(11, 19);
 
   if (error) return <main className="blank" role="alert">{error}</main>;
-  if (loading) return <main className="blank">タイミングデータを読み込んでいます…</main>;
+  if (loading) return <Loading />;
   if (!ready) return <main className="blank">このセッションのデータはまだ公開されていません。</main>;
+
+  if (view === 'result') return <Results model={model} />;
 
   return (
     <>
       <div className="infobar">
-        <strong>{session.circuit_short_name} {session.session_name}</strong>
+        <strong>{session.circuit_short_name} {sessionLabel(session)}</strong>
         {isRace && <span className="laps">LAP <b>{lead}</b>{!live && ` / ${model.totalLaps}`}</span>}
         {STATUS[status] && <span className={`flag ${status}`}>{STATUS[status]}</span>}
         {buffering && <span className="buffering">位置データを読み込み中…</span>}
