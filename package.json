@@ -10,7 +10,7 @@
     "preview": "vite preview --open",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist",
-    "prepare": "husky"
+    "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
     "react": "^19.2.5",

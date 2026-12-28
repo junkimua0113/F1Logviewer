@@ -1,33 +1,28 @@
+// OpenF1 API (https://openf1.org) の型定義と取得処理。
+// 無料枠のレート制限 (3 req/秒・30 req/分) を超えないよう、全リクエストを1つのキューに通す。
+
 export interface Session {
   session_key: number;
   session_name: string;
+  session_type: string;
   date_start: string;
   date_end: string;
   gmt_offset: string;
-  session_type: string;
   meeting_key: number;
   location: string;
-  country_key: number;
-  country_code: string;
   country_name: string;
   circuit_key: number;
   circuit_short_name: string;
   year: number;
+  is_cancelled?: boolean;
 }
 
 export interface Driver {
   driver_number: number;
-  broadcast_name: string;
   full_name: string;
   name_acronym: string;
   team_name: string;
-  team_colour: string;
-  first_name: string;
-  last_name: string;
-  headshot_url: string;
-  country_code: string;
-  session_key: number;
-  meeting_key: number;
+  team_colour: string | null;
 }
 
 export interface CarData {
@@ -38,89 +33,144 @@ export interface CarData {
   n_gear: number;
   throttle: number;
   brake: number;
-  drs: number;
-  session_key: number;
-  meeting_key: number;
 }
 
 export interface LocationData {
   date: string;
+  driver_number: number;
   x: number;
   y: number;
-  z: number;
-  session_key: number;
-  meeting_key: number;
-  driver_number: number;
 }
 
 export interface LapData {
-  meeting_key: number;
-  session_key: number;
   driver_number: number;
   lap_number: number;
-  date_start: string;
+  date_start: string | null;
   lap_duration: number | null;
   duration_sector_1: number | null;
   duration_sector_2: number | null;
   duration_sector_3: number | null;
+  segments_sector_1?: (number | null)[] | null;
+  segments_sector_2?: (number | null)[] | null;
+  segments_sector_3?: (number | null)[] | null;
   is_pit_out_lap: boolean;
 }
 
-const BASE_URL = 'https://api.openf1.org/v1';
+export interface PositionData { date: string; driver_number: number; position: number }
 
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+export interface IntervalData {
+  date: string;
+  driver_number: number;
+  gap_to_leader: number | string | null;
+  interval: number | string | null;
+}
 
-async function fetchWithRetry(url: string, maxRetries = 4): Promise<Response> {
-  let retries = 0;
-  while (retries < maxRetries) {
-    const response = await fetch(url);
-    if (response.status === 429) {
-      const waitTime = Math.pow(2, retries) * 1000; // 1s, 2s, 4s, 8s
-      console.warn(`Rate limit hit (429) for ${url}. Retrying in ${waitTime}ms...`);
-      await delay(waitTime);
-      retries++;
-    } else {
-      return response;
+export interface StintData {
+  driver_number: number;
+  stint_number: number;
+  compound: string | null;
+  lap_start: number;
+  lap_end: number;
+  tyre_age_at_start: number | null;
+}
+
+export interface PitData {
+  date: string | null;
+  driver_number: number;
+  lap_number: number;
+  lane_duration?: number | null;
+}
+
+export interface RaceControlData {
+  date: string;
+  category: string;
+  flag: string | null;
+  scope: string | null;
+  message: string;
+  driver_number: number | null;
+  qualifying_phase?: number | null;
+}
+
+export interface SessionResult {
+  driver_number: number;
+  position: number | null;
+  dnf?: boolean;
+  dns?: boolean;
+  dsq?: boolean;
+}
+
+// ローカルで `npm run dev` し、.env.local に OpenF1 の有料アカウントを設定した時だけ true (vite.config.ts)
+declare const __LIVE_PROXY__: boolean;
+export const LIVE_ENABLED = typeof __LIVE_PROXY__ !== 'undefined' && __LIVE_PROXY__;
+
+const BASE_URL = LIVE_ENABLED ? `${import.meta.env.BASE_URL}openf1/v1` : 'https://api.openf1.org/v1';
+const PER_SECOND = LIVE_ENABLED ? 6 : 3;
+const PER_MINUTE = LIVE_ENABLED ? 58 : 29;
+
+/** セッション開催中など、無料アクセスが制限されている */
+export class RestrictedError extends Error {}
+
+interface Job { priority: number; signal?: AbortSignal; run: () => void; cancel: () => void }
+
+const queue: Job[] = [];
+const sent: number[] = [];
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function pump() {
+  clearTimeout(timer);
+  for (let i = queue.length - 1; i >= 0; i--) {
+    if (queue[i].signal?.aborted) queue.splice(i, 1)[0].cancel();
+  }
+  while (queue.length) {
+    const now = Date.now();
+    while (sent.length && now - sent[0] > 61_000) sent.shift();
+    const lastSecond = sent.filter(t => now - t < 1100);
+    let wait = 0;
+    if (sent.length >= PER_MINUTE) wait = sent[0] + 61_000 - now;
+    else if (lastSecond.length >= PER_SECOND) wait = lastSecond[0] + 1100 - now;
+    if (wait > 0) {
+      timer = setTimeout(pump, wait + 5);
+      return;
     }
+    let next = 0;
+    for (let i = 1; i < queue.length; i++) if (queue[i].priority < queue[next].priority) next = i;
+    sent.push(now);
+    queue.splice(next, 1)[0].run();
   }
-  throw new Error(`Failed to fetch after ${maxRetries} retries: 429 Too Many Requests`);
 }
 
-async function fetchJsonArray<T>(url: string): Promise<T[]> {
-  const response = await fetchWithRetry(url);
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`API error (${response.status}): ${errText}`);
-  }
-  const data = await response.json();
-  if (data && typeof data === 'object' && !Array.isArray(data)) {
-    if ('detail' in data) {
-      throw new Error(`OpenF1 Notice: ${data.detail}`);
+function slot(priority: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(new DOMException('Aborted', 'AbortError'));
+    queue.push({ priority, signal, run: resolve, cancel });
+    pump();
+  });
+}
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+export interface FetchOptions { signal?: AbortSignal; priority?: number }
+
+/**
+ * query は `session_key=1&date>=2026-...` のような OpenF1 形式の文字列。
+ * 範囲指定は必ず `>=` `<=` を使う。`date<...` は途中の経路で無視され、全件が返ることがある。
+ */
+export async function fetchRows<T>(endpoint: string, query: string, opt: FetchOptions = {}): Promise<T[]> {
+  for (let attempt = 0; ; attempt++) {
+    await slot(opt.priority ?? 5, opt.signal);
+    const res = await fetch(`${BASE_URL}/${endpoint}?${query}`, { signal: opt.signal });
+    if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+      await sleep(2 ** attempt * 1500);
+      continue;
     }
-    return [];
+    if (res.status === 404) return []; // OpenF1 は該当データなしを 404 で返す
+    if (res.status === 401 || res.status === 403) {
+      throw new RestrictedError('OpenF1の無料アクセスが制限されています。');
+    }
+    if (!res.ok) throw new Error(`OpenF1 APIエラー (${res.status})`);
+    const data: unknown = await res.json();
+    return Array.isArray(data) ? (data as T[]) : [];
   }
-  return Array.isArray(data) ? data : [];
 }
 
-export async function getSessions(year: number = 2024): Promise<Session[]> {
-  return fetchJsonArray<Session>(`${BASE_URL}/sessions?year=${year}`);
-}
-
-export async function getDrivers(sessionKey: number): Promise<Driver[]> {
-  return fetchJsonArray<Driver>(`${BASE_URL}/drivers?session_key=${sessionKey}`);
-}
-
-export async function getCarData(sessionKey: number, driverNumber: number): Promise<CarData[]> {
-  return fetchJsonArray<CarData>(`${BASE_URL}/car_data?session_key=${sessionKey}&driver_number=${driverNumber}`);
-}
-
-export async function getLocationData(sessionKey: number, driverNumber: number): Promise<LocationData[]> {
-  return fetchJsonArray<LocationData>(`${BASE_URL}/location?session_key=${sessionKey}&driver_number=${driverNumber}`);
-}
-
-export async function getLaps(sessionKey: number, driverNumber?: number): Promise<LapData[]> {
-  const url = driverNumber 
-    ? `${BASE_URL}/laps?session_key=${sessionKey}&driver_number=${driverNumber}`
-    : `${BASE_URL}/laps?session_key=${sessionKey}`;
-  return fetchJsonArray<LapData>(url);
-}
+export const iso = (ms: number) => new Date(ms).toISOString().replace('Z', '');

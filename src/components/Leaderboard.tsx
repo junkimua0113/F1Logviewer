@@ -1,113 +1,80 @@
-import React, { useMemo } from 'react';
-import type { LapData, Driver, LocationData } from '../api/openf1';
+import { fmtLap } from '../lib/timing.ts';
+import type { SectorCell, TowerRow } from '../lib/timing.ts';
 
-interface LeaderboardProps {
-  laps: LapData[];
-  drivers: Driver[];
-  currentDate: string | undefined;
-  allLocations?: Record<number, LocationData[]>;
+interface Props {
+  rows: TowerRow[];
+  isRace: boolean;
+  hasSegments: boolean;
+  selected: number | null;
+  onSelect: (driver: number) => void;
 }
 
-export const Leaderboard: React.FC<LeaderboardProps> = ({ laps, drivers, currentDate, allLocations = {} }) => {
-  const currentLaps = useMemo(() => {
-    if (!laps || laps.length === 0 || !currentDate || !drivers) return [];
-    
-    const targetTime = new Date(currentDate).getTime();
-    
-    // Group laps by driver
-    const lapsByDriver: Record<number, LapData[]> = {};
-    for (const lap of laps) {
-      if (!lapsByDriver[lap.driver_number]) {
-        lapsByDriver[lap.driver_number] = [];
-      }
-      lapsByDriver[lap.driver_number].push(lap);
-    }
-    
-    const results = drivers.map(driver => {
-      const dLaps = lapsByDriver[driver.driver_number];
-      let activeLap = null;
-      let bestLapTime = Infinity;
-      
-      if (dLaps && dLaps.length > 0) {
-        dLaps.sort((a,b) => new Date(a.date_start).getTime() - new Date(b.date_start).getTime());
-        
-        for (let i = 0; i < dLaps.length; i++) {
-          if (new Date(dLaps[i].date_start).getTime() <= targetTime) {
-            activeLap = dLaps[i];
-            if (activeLap.lap_duration && activeLap.lap_duration < bestLapTime) {
-              bestLapTime = activeLap.lap_duration;
-            }
-          } else {
-            break;
-          }
-        }
-      }
-      return {
-        driver,
-        lap: activeLap,
-        bestLapTime,
-        isLoaded: Boolean(allLocations[driver.driver_number] && allLocations[driver.driver_number].length > 0)
-      };
-    });
-    
-    results.sort((a, b) => {
-      if (a.bestLapTime !== b.bestLapTime) {
-        return a.bestLapTime - b.bestLapTime;
-      }
-      return a.driver.driver_number - b.driver.driver_number;
-    });
-    
-    return results;
-  }, [laps, drivers, currentDate, allLocations]);
+const SEGMENT: Record<number, string> = { 2048: 'yellow', 2049: 'green', 2051: 'purple', 2064: 'pit' };
+const TYRES: Record<string, string> = { SOFT: 'S', MEDIUM: 'M', HARD: 'H', INTERMEDIATE: 'I', WET: 'W' };
 
+function Sector({ cell, hasSegments }: { cell: SectorCell; hasSegments: boolean }) {
   return (
-    <div className="leaderboard-container">
-      <div className="leaderboard-header">
-        <div className="lb-driver">DRIVER</div>
-        <div className="lb-lap">LAP</div>
-        <div className="lb-time">S1</div>
-        <div className="lb-time">S2</div>
-        <div className="lb-time">S3</div>
-        <div className="lb-time highlight">TIME</div>
-      </div>
-      <div className="leaderboard-list">
-        {currentLaps.map((item) => (
-          <div key={item.driver.driver_number} className="leaderboard-row">
-            <div className="lb-driver">
-              <span className="lb-color" style={{ backgroundColor: `#${item.driver.team_colour || 'e10600'}` }}></span>
-              <span>{item.driver.name_acronym}</span>
-              <span 
-                title={item.isLoaded ? "GPS Data Synced" : "Loading GPS Data..."}
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  backgroundColor: item.isLoaded ? '#00ff88' : '#ffb700',
-                  opacity: item.isLoaded ? 0.9 : 0.5,
-                  display: 'inline-block',
-                  marginLeft: 4
-                }}
-              />
-            </div>
-            <div className="lb-lap">{item.lap ? item.lap.lap_number : '-'}</div>
-            <div className="lb-time">{formatTime(item.lap?.duration_sector_1)}</div>
-            <div className="lb-time">{formatTime(item.lap?.duration_sector_2)}</div>
-            <div className="lb-time">{formatTime(item.lap?.duration_sector_3)}</div>
-            <div className="lb-time highlight">{formatTime(item.lap?.lap_duration)}</div>
-          </div>
-        ))}
-      </div>
-    </div>
+    <td className={`sector ${cell.stale ? 'stale' : ''}`}>
+      <span className={`time ${cell.mark ?? ''}`}>{cell.time?.toFixed(3) ?? '–'}</span>
+      {hasSegments && (
+        <span className="segments">
+          {cell.segments.map((s, i) => <i key={i} className={SEGMENT[s] ?? ''} />)}
+        </span>
+      )}
+    </td>
   );
-};
+}
 
-function formatTime(seconds: number | undefined | null): string {
-  if (seconds === undefined || seconds === null) return '-';
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  if (mins > 0) {
-    const secsStr = secs < 10 ? `0${secs.toFixed(3)}` : secs.toFixed(3);
-    return `${mins}:${secsStr}`;
-  }
-  return seconds.toFixed(3);
+export function Leaderboard({ rows, isRace, hasSegments, selected, onSelect }: Props) {
+  return (
+    <table className="tower">
+      <thead>
+        <tr>
+          <th className="pos">順位</th>
+          <th className="drv">ドライバー</th>
+          <th>{isRace ? '首位差' : 'ベスト差'}</th>
+          <th>前車差</th>
+          <th>S1</th>
+          <th>S2</th>
+          <th>S3</th>
+          <th>ラスト</th>
+          <th>ベスト</th>
+          <th className="mid">タイヤ</th>
+          <th className="mid">{isRace ? 'PIT' : '周回'}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => {
+          const num = r.driver.driver_number;
+          const tyre = r.compound ? TYRES[r.compound] : undefined;
+          return (
+            <tr
+              key={num}
+              className={`${num === selected ? 'selected' : ''} ${r.status === 'OUT' ? 'out' : ''}`}
+              onClick={() => onSelect(num)}
+            >
+              <td className="pos">{r.position ?? i + 1}</td>
+              <td className="drv">
+                <button type="button" title={`${r.driver.full_name}(${r.driver.team_name})`}>
+                  <span className="team" style={{ background: `#${r.driver.team_colour || '888888'}` }} />
+                  {r.driver.name_acronym}
+                </button>
+                {r.status && <span className={`status ${r.status}`}>{r.status}</span>}
+              </td>
+              <td>{r.status === 'OUT' ? '' : r.gap}</td>
+              <td>{r.status === 'OUT' ? '' : r.interval}</td>
+              {r.sectors.map((c, k) => <Sector key={k} cell={c} hasSegments={hasSegments} />)}
+              <td className={`time ${r.lastMark ?? ''}`}>{fmtLap(r.last)}</td>
+              <td className={`time ${r.isFastest ? 'purple' : ''}`}>{fmtLap(r.best)}</td>
+              <td className="mid">
+                {tyre && <span className={`tyre ${tyre}`} title={r.compound ?? ''}>{tyre}</span>}
+                {r.tyreAge !== null && <small>{r.tyreAge}</small>}
+              </td>
+              <td className="mid">{isRace ? r.pitCount : r.lap || ''}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
 }
