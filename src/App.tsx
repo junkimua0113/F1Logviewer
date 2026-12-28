@@ -98,7 +98,7 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>F1 Log Viewer</h1>
+        <h1><img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />F1 Log Viewer</h1>
         <select id="year" aria-label="年" value={year} onChange={e => chooseYear(Number(e.target.value))}>
           {Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => thisYear - i).map(y => <option key={y}>{y}</option>)}
         </select>
