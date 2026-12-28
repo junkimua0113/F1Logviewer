@@ -7,6 +7,9 @@ import type { LocationStore } from './locationStore.ts';
 import { EMPTY_RAW } from './timing.ts';
 import type { Lap, RawData } from './timing.ts';
 
+/** 終了したセッションの基本データ。切り替えて戻った時に、回数制限のあるAPIを再び呼ばないために保持する */
+const finished = new Map<string, unknown[]>();
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export interface SessionData { raw: RawData; loading: boolean; error: string }
@@ -26,8 +29,10 @@ export function useSessionData(session: Session, live: boolean, store: LocationS
     };
 
     const load = async <K extends keyof RawData>(name: K, priority: number) => {
-      const rows = (await fetchRows(name, key, { signal, priority })) as RawData[K];
-      if (!signal.aborted) put(name, rows);
+      const id = `${name}?${key}`;
+      const rows = finished.get(id) ?? (await fetchRows(name, key, { signal, priority }));
+      if (!live && rows.length) finished.set(id, rows);
+      if (!signal.aborted) put(name, rows as RawData[K]);
     };
 
     // 最後に受け取った時刻より後だけを取得して追記する
@@ -67,7 +72,8 @@ export function useSessionData(session: Session, live: boolean, store: LocationS
         if (signal.aborted) return;
         setState(s => ({ ...s, loading: false }));
         // 補助データは失敗しても本体の表示を止めない
-        const extra = ['race_control', 'stints', 'pit', 'session_result', 'intervals'] as const;
+        const extra = (['session_result', 'race_control', 'stints', 'pit', 'intervals'] as const)
+          .filter(n => n !== 'intervals' || session.session_type === 'Race');
         await Promise.all(extra.map(n => load(n, 2).catch(e => {
           if (!signal.aborted) console.warn(`${n} を取得できませんでした`, e);
         })));
@@ -89,7 +95,7 @@ export function useSessionData(session: Session, live: boolean, store: LocationS
       }
     })();
     return () => ctrl.abort();
-  }, [session.session_key, live, store]);
+  }, [session.session_key, session.session_type, live, store]);
 
   return state;
 }

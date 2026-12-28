@@ -32,6 +32,8 @@ export interface Lap {
   segments: number[][];
   sectorMarks: (Mark | null)[];
   lapMark: Mark | null;
+  /** トラックリミット等で抹消された時刻。抹消されていなければ Infinity */
+  deletedAt: number;
 }
 
 interface Series<T> { t: number[]; v: T[] }
@@ -136,9 +138,33 @@ function normalizeLaps(rows: LapData[], isRace: boolean): Lap[] {
         .map(s => (s ?? []).map(v => v ?? 0)),
       sectorMarks: [null, null, null],
       lapMark: null,
+      deletedAt: Infinity,
     });
   });
   return laps;
+}
+
+/**
+ * レースコントロールの通知から、抹消・復活したタイムを反映する。
+ * 通知の周番号は計測データの周番号とずれることがあるため、ラップの特定にはタイムを使う。
+ */
+function applyDeletions(laps: Map<number, Lap[]>, control: TimingModel['control']) {
+  const deleted = new Map<string, Lap>();
+  for (const { t, row } of control) {
+    const msg = row.message ?? '';
+    const car = Number(msg.match(/^CAR (\d+)\b/)?.[1]);
+    const id = `${car}-${msg.match(/\bLAP (\d+)\b/)?.[1]}`;
+    if (/\bREINSTATED\b/.test(msg)) {
+      const lap = deleted.get(id);
+      if (lap) lap.deletedAt = Infinity;
+      continue;
+    }
+    const time = msg.match(/\bTIME (\d+:\d\d\.\d{3}) DELETED\b/)?.[1];
+    const lap = time && laps.get(car)?.find(l => fmtLap(l.duration) === time);
+    if (!lap) continue;
+    lap.deletedAt = t;
+    deleted.set(id, lap);
+  }
 }
 
 /** 記録された順に見て、その時点での全体ベスト/自己ベストを判定する */
@@ -156,13 +182,17 @@ function markBests(all: Lap[]) {
     }
   };
   for (const i of [0, 1, 2]) run(l => l.sectors[i], l => l.ends[i], (l, m) => { l.sectorMarks[i] = m; });
-  run(l => l.duration, l => l.ends[2], (l, m) => { l.lapMark = m; });
+  run(l => (l.deletedAt < Infinity ? null : l.duration), l => l.ends[2], (l, m) => { l.lapMark = m; });
 }
 
 export function buildModel(raw: RawData, isRace: boolean, finished: boolean): TimingModel {
   const laps = new Map<number, Lap[]>();
   for (const [d, rows] of groupBy(raw.laps)) laps.set(d, normalizeLaps(rows, isRace));
   const allLaps = [...laps.values()].flat();
+  const control = raw.race_control
+    .map(row => ({ t: Date.parse(row.date), row }))
+    .sort((a, b) => a.t - b.t);
+  applyDeletions(laps, control);
   markBests(allLaps);
 
   const pits: TimingModel['pits'] = new Map();
@@ -174,9 +204,6 @@ export function buildModel(raw: RawData, isRace: boolean, finished: boolean): Ti
     }));
   }
 
-  const control = raw.race_control
-    .map(row => ({ t: Date.parse(row.date), row }))
-    .sort((a, b) => a.t - b.t);
   const phases: number[] = [];
   for (const c of control) {
     const q = c.row.qualifying_phase;
@@ -224,6 +251,7 @@ export function snapshot(m: TimingModel, t: number): TowerRow[] {
       const l = laps[i];
       if (l.ends[2] > t || !l.duration) continue;
       last = l;
+      if (l.deletedAt <= t) continue;
       // 予選は直近に走ったフェーズ(Q1/Q2/Q3)のベストを採用
       const ph = phase >= 0 ? phaseOf(l.start) : 0;
       if (!best || ph > bestPhase || l.duration < (best.duration as number)) {
@@ -314,7 +342,7 @@ export function trackStatus(m: TimingModel, t: number): TrackStatus {
     if (at > t) break;
     const msg = (row.message ?? '').toUpperCase();
     if (row.category === 'SafetyCar') {
-      if (msg.includes('DEPLOYED')) s = msg.includes('VIRTUAL') || msg.includes('VSC') ? 'vsc' : 'sc';
+      if (msg.includes('DEPLOYED') && !msg.includes('MEDICAL')) s = msg.includes('VIRTUAL') || msg.includes('VSC') ? 'vsc' : 'sc';
     } else if (row.scope === 'Track' || row.flag === 'CHEQUERED') {
       if (row.flag === 'RED') s = 'red';
       else if (row.flag === 'CHEQUERED') s = 'chequered';

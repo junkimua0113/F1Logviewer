@@ -57,6 +57,17 @@ test('予選は最新フェーズのベストで差を計算する', () => {
   assert.equal(one.best, 90);
 });
 
+test('抹消されたタイムはベストから外し、復活したら戻す', () => {
+  const rc = (s: number, message: string) => ({ date: at(s), category: 'Other', flag: null, scope: null, message, driver_number: null });
+  const laps = [lap(1, 1, 0, [30, 30, 30]), lap(1, 2, 90, [29, 29, 29])];
+  const del = rc(200, 'CAR 1 (AAA) TIME 1:27.000 DELETED - TRACK LIMITS AT TURN 1 LAP 2 18:08:22');
+  const best = (control: ReturnType<typeof rc>[], t: number) =>
+    snapshot(buildModel(raw({ laps, race_control: control }), false, false), T0 + t * 1000).find(r => r.driver.driver_number === 1)!.best;
+  assert.equal(best([del], 190), 87);
+  assert.equal(best([del], 210), 90);
+  assert.equal(best([del, rc(220, 'CAR 1 (AAA) LAP 2 WILL BE REINSTATED')], 230), 87);
+});
+
 test('再生中のシークが有効で、終端から再生すると先頭に戻る', () => {
   const c = new PlaybackClock();
   c.setRange(1000, 100_000);

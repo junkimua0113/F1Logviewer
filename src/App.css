@@ -4,6 +4,9 @@ header, .infobar, footer { display: flex; align-items: center; gap: 12px; paddin
 header { background: var(--card); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 18px; font-weight: 800; margin-right: 12px; }
 .auto { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: var(--bg); }
+.tabs button { height: 32px; border-color: transparent; background: none; color: var(--muted); }
+.tabs button[aria-pressed='true'] { background: var(--raised); color: var(--ink); font-weight: 700; }
 .notice { padding: 8px 16px; background: #4a3500; color: #ffe2a0; }
 .blank { flex: 1; display: grid; place-items: center; padding: 24px; color: var(--muted); font-size: 16px; text-align: center; }
 
@@ -58,6 +61,13 @@ header h1 { font-size: 18px; font-weight: 800; margin-right: 12px; }
 .tyre.W { border-color: #3d9bff; }
 .tyre + small { display: inline-block; width: 22px; margin-left: 4px; color: var(--muted); text-align: left; }
 
+.results { flex: 1; min-height: 0; padding: 12px; overflow: auto; }
+.results .card { height: auto; max-width: 1080px; margin: 0 auto; overflow: auto; }
+.results .tower tbody tr { cursor: default; }
+.results .team { margin-right: 8px; vertical-align: middle; }
+.results .full { color: var(--muted); }
+.results td, .results th { padding-inline: 10px; }
+
 .map { position: relative; height: 100%; }
 .map-surface { position: absolute; inset: 0; cursor: grab; touch-action: none; }
 .map-surface:active { cursor: grabbing; }
@@ -79,7 +89,7 @@ header h1 { font-size: 18px; font-weight: 800; margin-right: 12px; }
 .control h2 { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
 .control ol { list-style: none; padding: 0; }
 .control li { display: flex; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
-.control time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.control time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .control .red { color: #ff7070; }
 
 footer { padding-block: 12px; }
