@@ -1,73 +1,48 @@
-# React + TypeScript + Vite
+# F1 Log Viewer
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+F1の各セッションを、コースマップ上の全車の位置とセクタータイム付きの順位表で再生するビューワーです。データは [OpenF1](https://openf1.org) から取得します(2023年以降)。
 
-Currently, two official plugins are available:
+## 使い方
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **最新を自動表示**: オンの間は5分ごとに確認し、新しいセッションが公開されると自動で切り替わります。年やセッションを手で選ぶとオフになります。
+- 順位表の行、またはマップ上の車をクリックすると、その車のテレメトリーを表示します。
+- マップはホイールで拡大、ドラッグで移動、↻ で30度回転できます。
+- タイムの色は、紫が全体ベスト、緑が自己ベスト、黄が更新なしです。薄い表示は前の周の値です。
 
-## React Compiler
+## 開発
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```
+npm install
+npm run dev     # 開発サーバー
+npm test        # タイミング計算のテスト
+npm run lint
+npm run build
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## 公開
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+`main` に push すると、GitHub Actions が検査とビルドを行い、`gh-pages` ブランチへ公開します(`.github/workflows/deploy.yml`)。検査に失敗した場合は公開されません。
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## ライブ表示
+
+セッション開始30分前から終了30分後までのデータには、OpenF1の有料アカウントが必要です。認証情報を公開サイトに置かないため、ライブ表示は手元の開発サーバーでのみ動きます。
+
+`.env.local` を作成し(Gitには含まれません)、`npm run dev` を実行してください。
+
 ```
+OPENF1_USERNAME=...
+OPENF1_PASSWORD=...
+```
+
+## 構成
+
+| 場所 | 役割 |
+| --- | --- |
+| `src/api/openf1.ts` | APIの型と取得処理(レート制限の管理) |
+| `src/lib/timing.ts` | ある時刻の順位表を計算 |
+| `src/lib/locationStore.ts` | 全車の位置を3分単位で取得・補間 |
+| `src/lib/clock.ts` | 再生時計 |
+| `src/lib/useSessionData.ts` | セッションデータの読み込みとライブ更新 |
+| `src/components/` | 順位表、マップ、グラフ、画面全体 |
+
+本プロジェクトは非公式で、Formula 1 各社とは関係ありません。
