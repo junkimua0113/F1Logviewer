@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Driver } from '../api/openf1.ts';
 import type { PlaybackClock } from '../lib/clock.ts';
-import { LabelPlacer } from '../lib/labelPlacer.ts';
+import { useMessages } from '../lib/i18n.ts';
 import type { LocationStore } from '../lib/locationStore.ts';
 
 export interface CircuitPoint { x: number; y: number; sector: number }
@@ -11,7 +11,7 @@ interface Props {
   drivers: Driver[];
   store: LocationStore;
   clock: PlaybackClock;
-  /** 順位順のドライバー番号。ラベルは上位から優先して配置する */
+  /** 順位順のドライバー番号 */
   order: number[];
   retired: Set<number>;
   selected: number | null;
@@ -23,13 +23,13 @@ const PADDING = 44;
 const TOOLS = 30; // 右端の操作ボタンの分だけコースを左へ寄せる
 
 export function TrackMap({ circuit, drivers, store, clock, order, retired, selected, onSelect }: Props) {
+  const msg = useMessages();
   const boxRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLCanvasElement>(null);
   const carsRef = useRef<HTMLCanvasElement>(null);
   const dotsRef = useRef<{ d: number; x: number; y: number }[]>([]);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>()); // 触れている指(マウスは1点)
-  const [labels] = useState(() => new LabelPlacer());
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [turn, setTurn] = useState<number | null>(null); // null = 自動
   const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
@@ -122,7 +122,8 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
   useEffect(() => {
     if (!project) return;
     const byNumber = new Map(drivers.map(d => [d.driver_number, d]));
-    const queue = [...order].sort((a, b) => Number(b === selected) - Number(a === selected));
+    // 重なりの上下が順位の変動で入れ替わらないよう番号順に描き、選択中の車だけ最前面にする
+    const queue = [...order].sort((a, b) => Number(a === selected) - Number(b === selected) || a - b);
     let raf = 0;
     const draw = () => {
       raf = requestAnimationFrame(draw);
@@ -137,7 +138,7 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
         dots.push({ d, x, y });
       }
       dotsRef.current = dots;
-      for (const { d, x, y } of [...dots].reverse()) {
+      for (const { d, x, y } of dots) {
         const r = d === selected ? 9 : 7;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -149,27 +150,21 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
       }
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const font = (d: number) => `700 ${d === selected ? 13 : 11}px Inter, system-ui, sans-serif`;
-      const name = (d: number) => byNumber.get(d)?.name_acronym ?? String(d);
-      const targets = dots.map(p => {
-        ctx.font = font(p.d);
-        return { ...p, hw: ctx.measureText(name(p.d)).width / 2 + 3 };
-      });
-      // 優先度の高いラベルが上に重なるよう、逆順に描く
-      for (const { d, x, y, hw, alpha } of labels.place(targets, performance.now(), selected).reverse()) {
+      // 名前は常に車の真上に固定する。避けて動かすと跳んで見えるため、重なりは許す
+      for (const { d, x, y } of dots) {
         const sel = d === selected;
-        ctx.globalAlpha = alpha;
-        ctx.font = font(d);
+        const text = byNumber.get(d)?.name_acronym ?? String(d);
+        ctx.font = `700 ${sel ? 13 : 11}px Inter, system-ui, sans-serif`;
+        const hw = ctx.measureText(text).width / 2 + 3;
         ctx.fillStyle = sel ? '#ffffff' : 'rgba(15,17,21,.78)';
-        ctx.fillRect(x - hw, y - 7, hw * 2, 14);
+        ctx.fillRect(x - hw, y - 25, hw * 2, 14);
         ctx.fillStyle = sel ? '#0f1115' : '#ffffff';
-        ctx.fillText(name(d), x, y + 0.5);
+        ctx.fillText(text, x, y - 17.5);
       }
-      ctx.globalAlpha = 1;
     };
     draw();
     return () => cancelAnimationFrame(raf);
-  }, [clock, drivers, labels, order, project, retired, selected, size, store]);
+  }, [clock, drivers, order, project, retired, selected, size, store]);
 
   // Reactの onWheel は passive で preventDefault できないため直接登録する
   useEffect(() => {
@@ -259,15 +254,15 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
         <canvas ref={trackRef} />
         <canvas ref={carsRef} />
       </div>
-      {!project && <p className="map-empty">コース図は、最初の計測ラップが記録されると表示されます。</p>}
+      {!project && <p className="map-empty">{msg.mapEmpty}</p>}
       <div className="map-tools">
-        <button type="button" title="拡大" aria-label="拡大" onClick={() => zoomBy(1.25)}>+</button>
-        <button type="button" title="縮小" aria-label="縮小" onClick={() => zoomBy(0.8)}>−</button>
-        <button type="button" title="30度回転" aria-label="30度回転" onClick={() => setTurn(t => ((t ?? 0) + 30) % 360)}>↻</button>
+        <button type="button" title={msg.zoomIn} aria-label={msg.zoomIn} onClick={() => zoomBy(1.25)}>+</button>
+        <button type="button" title={msg.zoomOut} aria-label={msg.zoomOut} onClick={() => zoomBy(0.8)}>−</button>
+        <button type="button" title={msg.rotate} aria-label={msg.rotate} onClick={() => setTurn(t => ((t ?? 0) + 30) % 360)}>↻</button>
         <button
           type="button"
-          title="表示をリセット"
-          aria-label="表示をリセット"
+          title={msg.resetView}
+          aria-label={msg.resetView}
           onClick={() => { setView({ zoom: 1, x: 0, y: 0 }); setTurn(null); }}
         >⤢</button>
       </div>

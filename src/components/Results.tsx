@@ -1,3 +1,4 @@
+import { useMessages } from '../lib/i18n.ts';
 import { fmtLap } from '../lib/timing.ts';
 import type { TimingModel } from '../lib/timing.ts';
 
@@ -11,7 +12,8 @@ const fmtGap = (g: number | string | null | undefined) =>
 
 /** セッション終了後の公式結果 */
 export function Results({ model }: { model: TimingModel }) {
-  if (!model.results.size) return <main className="blank">結果はまだ公開されていません。</main>;
+  const msg = useMessages();
+  if (!model.results.size) return <main className="blank">{msg.noResult}</main>;
 
   const list = [...model.results.values()].sort((a, b) => (a.position ?? 99) - (b.position ?? 99) || (b.number_of_laps ?? 0) - (a.number_of_laps ?? 0));
   const knockout = list.some(r => Array.isArray(r.duration));
@@ -26,20 +28,20 @@ export function Results({ model }: { model: TimingModel }) {
         <table className="tower">
           <thead>
             <tr>
-              <th className="pos">順位</th>
-              <th className="drv">ドライバー</th>
-              <th className="drv">チーム</th>
+              <th className="pos">{msg.pos}</th>
+              <th className="drv">{msg.driver}</th>
+              <th className="drv">{msg.team}</th>
               {knockout
                 ? <><th>Q1</th><th>Q2</th><th>Q3</th></>
-                : <><th>{model.isRace ? 'タイム / 差' : '差'}</th><th>ベスト</th></>}
-              <th>周回</th>
+                : <><th>{model.isRace ? msg.timeGap : msg.gap}</th><th>{msg.best}</th></>}
+              <th>{msg.laps}</th>
               {model.isRace && <th>PIT</th>}
             </tr>
           </thead>
           <tbody>
             {list.map((r, i) => {
               const d = model.drivers.find(x => x.driver_number === r.driver_number);
-              const out = r.dsq ? '失格' : r.dns ? '不出走' : r.dnf ? 'リタイア' : '';
+              const out = r.dsq ? msg.dsq : r.dns ? msg.dns : r.dnf ? msg.dnf : '';
               const lap = best(r.driver_number);
               const gap = Array.isArray(r.gap_to_leader) ? null : r.gap_to_leader;
               return (

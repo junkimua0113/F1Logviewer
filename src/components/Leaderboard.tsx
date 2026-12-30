@@ -1,3 +1,4 @@
+import { useMessages } from '../lib/i18n.ts';
 import { fmtLap } from '../lib/timing.ts';
 import type { SectorCell, TowerRow } from '../lib/timing.ts';
 
@@ -26,21 +27,22 @@ function Sector({ cell, hasSegments }: { cell: SectorCell; hasSegments: boolean 
 }
 
 export function Leaderboard({ rows, isRace, hasSegments, selected, onSelect }: Props) {
+  const msg = useMessages();
   return (
     <table className="tower">
       <thead>
         <tr>
-          <th className="pos">順位</th>
-          <th className="drv">ドライバー</th>
-          <th>{isRace ? '首位差' : 'ベスト差'}</th>
-          <th>前車差</th>
+          <th className="pos">{msg.pos}</th>
+          <th className="drv">{msg.driver}</th>
+          <th>{isRace ? msg.gapLeader : msg.gapBest}</th>
+          <th>{msg.interval}</th>
           <th>S1</th>
           <th>S2</th>
           <th>S3</th>
-          <th>ラスト</th>
-          <th>ベスト</th>
-          <th className="mid">タイヤ</th>
-          <th className="mid">{isRace ? 'PIT' : '周回'}</th>
+          <th>{msg.last}</th>
+          <th>{msg.best}</th>
+          <th className="mid">{msg.tyre}</th>
+          <th className="mid">{isRace ? 'PIT' : msg.laps}</th>
         </tr>
       </thead>
       <tbody>
@@ -55,7 +57,7 @@ export function Leaderboard({ rows, isRace, hasSegments, selected, onSelect }: P
             >
               <td className="pos">{r.position ?? i + 1}</td>
               <td className="drv">
-                <button type="button" title={`${r.driver.full_name}(${r.driver.team_name})`}>
+                <button type="button" title={`${r.driver.full_name} (${r.driver.team_name})`}>
                   <span className="team" style={{ background: `#${r.driver.team_colour || '888888'}` }} />
                   {r.driver.name_acronym}
                 </button>

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useMessages } from '../lib/i18n.ts';
 
 export interface CarPointRow { t: number; speed: number; throttle: number; brake: number; n_gear: number }
 
@@ -16,6 +17,7 @@ interface Props {
 }
 
 export function TelemetryChart({ title, data, dataKey, color, domain, from, to, now }: Props) {
+  const msg = useMessages();
   const [collapsed, setCollapsed] = useState(false);
   const rows = useMemo(() => {
     const slice = data.filter(d => d.t >= from && d.t <= to);
@@ -40,7 +42,7 @@ export function TelemetryChart({ title, data, dataKey, color, domain, from, to, 
               <YAxis domain={domain} tick={{ fill: '#a0a6b1', fontSize: 11 }} stroke="#2a2f3a" tickCount={3} />
               <Tooltip
                 contentStyle={{ background: '#1a1d24', border: '1px solid #2a2f3a', borderRadius: 6 }}
-                labelFormatter={s => `${Number(s).toFixed(1)}秒`}
+                labelFormatter={s => msg.seconds(Number(s).toFixed(1))}
                 formatter={v => [String(v), title]}
               />
               <Line type={dataKey === 'n_gear' ? 'stepAfter' : 'linear'} dataKey="v" stroke={color} strokeWidth={1.75} dot={false} isAnimationActive={false} />

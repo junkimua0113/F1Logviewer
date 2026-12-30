@@ -4,8 +4,9 @@ import type { Session } from '../api/openf1.ts';
 import { PlaybackClock } from '../lib/clock.ts';
 import { CHUNK_MS, LocationStore } from '../lib/locationStore.ts';
 import { buildModel, leaderLaps, referenceLap, snapshot, trackStatus } from '../lib/timing.ts';
-import type { TimingModel, TrackStatus } from '../lib/timing.ts';
+import type { TimingModel } from '../lib/timing.ts';
 import { useCarData, useCircuit, useSessionData } from '../lib/useSessionData.ts';
+import { useMessages } from '../lib/i18n.ts';
 import { sessionLabel } from '../lib/labels.ts';
 import { Leaderboard } from './Leaderboard.tsx';
 import { Results } from './Results.tsx';
@@ -13,13 +14,7 @@ import { TelemetryChart } from './TelemetryChart.tsx';
 import { TrackMap } from './TrackMap.tsx';
 
 const SPEEDS = [1, 2, 5, 10, 20, 50];
-const STATUS: Record<TrackStatus, string> = {
-  none: '', green: 'グリーン', yellow: 'イエロー', sc: 'セーフティカー', vsc: 'VSC', red: '赤旗', chequered: 'チェッカー',
-};
-const WINDOWS = [
-  { v: 'lap', label: '現在の周' }, { v: '10', label: '前後10秒' }, { v: '30', label: '前後30秒' },
-  { v: '60', label: '前後60秒' }, { v: 'all', label: '全体' },
-];
+const WINDOWS = [10, 30, 60]; // グラフの範囲(前後の秒数)
 
 function rangeOf(session: Session, m: TimingModel): [number, number] {
   let min = Date.parse(session.date_start);
@@ -34,6 +29,7 @@ function rangeOf(session: Session, m: TimingModel): [number, number] {
 }
 
 function Loading() {
+  const msg = useMessages();
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const id = setTimeout(() => setSlow(true), 5000);
@@ -41,8 +37,8 @@ function Loading() {
   }, []);
   return (
     <main className="blank" role="status">
-      タイミングデータを読み込んでいます…
-      {slow && ' データ提供元の回数制限により、最大1分ほどかかることがあります。'}
+      {msg.loadingTiming}
+      {slow && ` ${msg.loadingSlow}`}
     </main>
   );
 }
@@ -50,6 +46,7 @@ function Loading() {
 interface Props { session: Session; live: boolean; view: 'replay' | 'result' }
 
 export function SessionView({ session, live, view }: Props) {
+  const msg = useMessages();
   const [store] = useState(() => new LocationStore(session.session_key));
   const [clock] = useState(() => new PlaybackClock());
   const { raw, loading, error } = useSessionData(session, live, store);
@@ -167,22 +164,22 @@ export function SessionView({ session, live, view }: Props) {
   const local = new Date(now + (h * 60 + Math.sign(h || 1) * (mi || 0)) * 60_000);
   const hms = (d: Date) => d.toISOString().slice(11, 19);
 
-  if (error) return <main className="blank" role="alert">{error}</main>;
+  if (error) return <main className="blank" role="alert">{error.restricted ? msg.restricted : msg.loadFailed(error.detail)}</main>;
   if (loading) return <Loading />;
-  if (!ready) return <main className="blank">このセッションのデータはまだ公開されていません。</main>;
+  if (!ready) return <main className="blank">{msg.noData}</main>;
 
   if (view === 'result') return <Results model={model} />;
 
   return (
     <>
       <div className="infobar">
-        <strong>{session.circuit_short_name} {sessionLabel(session)}</strong>
+        <strong>{session.circuit_short_name} {sessionLabel(session, msg)}</strong>
         {isRace && <span className="laps">LAP <b>{lead}</b>{!live && ` / ${model.totalLaps}`}</span>}
-        {STATUS[status] && <span className={`flag ${status}`}>{STATUS[status]}</span>}
-        {buffering && <span className="buffering">位置データを読み込み中…</span>}
+        {msg.flags[status] && <span className={`flag ${status}`}>{msg.flags[status]}</span>}
+        {buffering && <span className="buffering">{msg.buffering}</span>}
         {now > 0 && (
           <span className="clock">
-            現地 {hms(local)} / 日本 {hms(new Date(now + 9 * 3_600_000))}
+            {msg.clock(hms(local), hms(new Date(now + 9 * 3_600_000)))}
           </span>
         )}
       </div>
@@ -217,24 +214,26 @@ export function SessionView({ session, live, view }: Props) {
                   <div className="charts-head">
                     <span className="team" style={{ background: `#${driver?.team_colour || '888888'}` }} />
                     <b>{driver?.name_acronym}</b>
-                    <span>{lap ? `${lap.n}周目` : ''}</span>
-                    <select id="span" aria-label="グラフの範囲" value={span} onChange={e => setSpan(e.target.value)}>
-                      {WINDOWS.map(w => <option key={w.v} value={w.v}>{w.label}</option>)}
+                    <span>{lap ? msg.lapN(lap.n) : ''}</span>
+                    <select id="span" aria-label={msg.chartRange} value={span} onChange={e => setSpan(e.target.value)}>
+                      <option value="lap">{msg.spanLap}</option>
+                      {WINDOWS.map(n => <option key={n} value={n}>{msg.spanSeconds(n)}</option>)}
+                      <option value="all">{msg.spanAll}</option>
                     </select>
                   </div>
-                  {!car.data && <p className="hint">{car.failed ? 'テレメトリーを取得できませんでした。' : 'テレメトリーを読み込んでいます…'}</p>}
-                  {car.data?.length === 0 && <p className="hint">この車のテレメトリーはありません。</p>}
+                  {!car.data && <p className="hint">{car.failed ? msg.carFailed : msg.carLoading}</p>}
+                  {car.data?.length === 0 && <p className="hint">{msg.carNone}</p>}
                   {!!car.data?.length && (
                     <>
-                      <TelemetryChart title="速度 km/h" dataKey="speed" color="var(--speed)" domain={[0, 360]} data={car.data} from={from} to={to} now={now} />
-                      <TelemetryChart title="スロットル %" dataKey="throttle" color="var(--throttle)" domain={[0, 100]} data={car.data} from={from} to={to} now={now} />
-                      <TelemetryChart title="ブレーキ" dataKey="brake" color="var(--brake)" domain={[0, 100]} data={car.data} from={from} to={to} now={now} />
-                      <TelemetryChart title="ギア" dataKey="n_gear" color="var(--gear)" domain={[0, 8]} data={car.data} from={from} to={to} now={now} />
+                      <TelemetryChart title={msg.speed} dataKey="speed" color="var(--speed)" domain={[0, 360]} data={car.data} from={from} to={to} now={now} />
+                      <TelemetryChart title={msg.throttle} dataKey="throttle" color="var(--throttle)" domain={[0, 100]} data={car.data} from={from} to={to} now={now} />
+                      <TelemetryChart title={msg.brake} dataKey="brake" color="var(--brake)" domain={[0, 100]} data={car.data} from={from} to={to} now={now} />
+                      <TelemetryChart title={msg.gear} dataKey="n_gear" color="var(--gear)" domain={[0, 8]} data={car.data} from={from} to={to} now={now} />
                     </>
                   )}
                 </div>
                 <div className="card control">
-                  <h2>レースコントロール</h2>
+                  <h2>{msg.raceControl}</h2>
                   <ol>
                     {messages.map((c, i) => (
                       <li key={model.control.length - i}>
@@ -251,24 +250,24 @@ export function SessionView({ session, live, view }: Props) {
       </Group>
 
       <footer>
-        <button type="button" className="play" onClick={toggle}>{playing ? '一時停止' : '再生'}</button>
-        <button type="button" onClick={() => jump(-1)}>前の周</button>
-        <button type="button" onClick={() => jump(1)}>次の周</button>
+        <button type="button" className="play" onClick={toggle}>{playing ? msg.pause : msg.play}</button>
+        <button type="button" onClick={() => jump(-1)}>{msg.prevLap}</button>
+        <button type="button" onClick={() => jump(1)}>{msg.nextLap}</button>
         <select
           id="speed"
-          aria-label="再生速度"
+          aria-label={msg.playSpeed}
           value={speed}
           onChange={e => {
             clock.setSpeed(Number(e.target.value));
             setSpeed(Number(e.target.value));
           }}
         >
-          {SPEEDS.map(s => <option key={s} value={s}>{s}倍速</option>)}
+          {SPEEDS.map(s => <option key={s} value={s}>{msg.times(s)}</option>)}
         </select>
         <input
           id="seek"
           type="range"
-          aria-label="再生位置"
+          aria-label={msg.position}
           min={0}
           max={Math.max(1, Math.round(((live ? now : max) - min) / 1000))}
           value={Math.max(0, Math.round((now - min) / 1000))}
