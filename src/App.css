@@ -2,7 +2,8 @@
 
 header, .infobar, footer { display: flex; align-items: center; gap: 12px; padding: 10px 16px; flex-wrap: wrap; }
 header { background: var(--card); border-bottom: 1px solid var(--line); }
-header h1 { font-size: 18px; font-weight: 800; margin-right: 12px; }
+header h1 { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 800; margin-right: 12px; }
+header h1 img { width: 40px; height: 40px; }
 .auto { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: var(--bg); }
 .tabs button { height: 32px; border-color: transparent; background: none; color: var(--muted); }
