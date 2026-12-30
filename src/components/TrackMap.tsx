@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Driver } from '../api/openf1.ts';
 import type { PlaybackClock } from '../lib/clock.ts';
+import { LabelPlacer } from '../lib/labelPlacer.ts';
 import type { LocationStore } from '../lib/locationStore.ts';
 
 export interface CircuitPoint { x: number; y: number; sector: number }
@@ -27,6 +28,8 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
   const carsRef = useRef<HTMLCanvasElement>(null);
   const dotsRef = useRef<{ d: number; x: number; y: number }[]>([]);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>()); // 触れている指(マウスは1点)
+  const [labels] = useState(() => new LabelPlacer());
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [turn, setTurn] = useState<number | null>(null); // null = 自動
   const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
@@ -144,29 +147,29 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
         ctx.strokeStyle = '#ffffff';
         ctx.stroke();
       }
-      // 隊列でも読めるよう、空いている方向へラベルを置く。置けなければ省略
-      const used = dots.map(p => [p.x - 7, p.y - 7, p.x + 7, p.y + 7]);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      for (const { d, x, y } of dots) {
+      const font = (d: number) => `700 ${d === selected ? 13 : 11}px Inter, system-ui, sans-serif`;
+      const name = (d: number) => byNumber.get(d)?.name_acronym ?? String(d);
+      const targets = dots.map(p => {
+        ctx.font = font(p.d);
+        return { ...p, hw: ctx.measureText(name(p.d)).width / 2 + 3 };
+      });
+      // 優先度の高いラベルが上に重なるよう、逆順に描く
+      for (const { d, x, y, hw, alpha } of labels.place(targets, performance.now(), selected).reverse()) {
         const sel = d === selected;
-        const text = byNumber.get(d)?.name_acronym ?? String(d);
-        ctx.font = `700 ${sel ? 13 : 11}px Inter, system-ui, sans-serif`;
-        const hw = ctx.measureText(text).width / 2 + 3;
-        const spot = [[0, -18], [0, 18], [hw + 11, 0], [-hw - 11, 0], [hw + 8, -14], [-hw - 8, -14], [hw + 8, 14], [-hw - 8, 14]]
-          .map(([dx, dy]) => [x + dx - hw, y + dy - 7, x + dx + hw, y + dy + 7])
-          .find(b => !used.some(u => b[0] < u[2] && b[2] > u[0] && b[1] < u[3] && b[3] > u[1]));
-        if (!spot) continue;
-        used.push(spot);
+        ctx.globalAlpha = alpha;
+        ctx.font = font(d);
         ctx.fillStyle = sel ? '#ffffff' : 'rgba(15,17,21,.78)';
-        ctx.fillRect(spot[0], spot[1], spot[2] - spot[0], 14);
+        ctx.fillRect(x - hw, y - 7, hw * 2, 14);
         ctx.fillStyle = sel ? '#0f1115' : '#ffffff';
-        ctx.fillText(text, (spot[0] + spot[2]) / 2, spot[1] + 7.5);
+        ctx.fillText(name(d), x, y + 0.5);
       }
+      ctx.globalAlpha = 1;
     };
     draw();
     return () => cancelAnimationFrame(raf);
-  }, [clock, drivers, order, project, retired, selected, size, store]);
+  }, [clock, drivers, labels, order, project, retired, selected, size, store]);
 
   // Reactの onWheel は passive で preventDefault できないため直接登録する
   useEffect(() => {
@@ -198,12 +201,33 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
         className="map-surface"
         onPointerDown={e => {
           if (e.button !== 0) return;
-          drag.current = { x: e.clientX, y: e.clientY, moved: false };
+          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          // 2本目以降の指はピンチの開始なので、タップ選択にはしない
+          drag.current = { x: e.clientX, y: e.clientY, moved: pointers.current.size > 1 };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={e => {
           const s = drag.current;
-          if (!s) return;
+          if (!s || !pointers.current.has(e.pointerId)) return;
+          if (pointers.current.size > 1) {
+            const before = pinch(pointers.current);
+            pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            const after = pinch(pointers.current);
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ox = rect.left + rect.width / 2;
+            const oy = rect.top + rect.height / 2;
+            setView(v => {
+              const zoom = Math.min(10, Math.max(0.5, v.zoom * (after.dist / before.dist)));
+              const k = zoom / v.zoom; // 2本の指の中点を中心に拡大し、中点の移動にも追従
+              return {
+                zoom,
+                x: after.x - ox - (before.x - ox - v.x) * k,
+                y: after.y - oy - (before.y - oy - v.y) * k,
+              };
+            });
+            return;
+          }
+          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           const dx = e.clientX - s.x;
           const dy = e.clientY - s.y;
           if (!s.moved && Math.hypot(dx, dy) < 4) return;
@@ -211,6 +235,12 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
           setView(v => ({ ...v, x: v.x + dx, y: v.y + dy }));
         }}
         onPointerUp={e => {
+          if (!pointers.current.delete(e.pointerId)) return;
+          const rest = [...pointers.current.values()][0];
+          if (rest) {
+            drag.current = { ...rest, moved: true }; // 残った指で移動を続ける
+            return;
+          }
           if (drag.current && !drag.current.moved) {
             const rect = e.currentTarget.getBoundingClientRect();
             const hit = dotsRef.current
@@ -220,7 +250,11 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
           }
           drag.current = null;
         }}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerCancel={e => {
+          pointers.current.delete(e.pointerId);
+          const rest = [...pointers.current.values()][0];
+          drag.current = rest ? { ...rest, moved: true } : null;
+        }}
       >
         <canvas ref={trackRef} />
         <canvas ref={carsRef} />
@@ -239,6 +273,12 @@ export function TrackMap({ circuit, drivers, store, clock, order, retired, selec
       </div>
     </div>
   );
+}
+
+/** 先に触れた2本の指の中点と間隔 */
+function pinch(points: Map<number, { x: number; y: number }>) {
+  const [a, b] = [...points.values()];
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1) };
 }
 
 function prepare(canvas: HTMLCanvasElement | null, { w, h }: { w: number; h: number }) {
