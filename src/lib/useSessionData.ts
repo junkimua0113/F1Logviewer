@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { LIVE_ENABLED, fetchRows, iso } from '../api/openf1.ts';
-import type { CarData, LapData, LocationData, Session } from '../api/openf1.ts';
+import { LIVE_ENABLED, fetchRows, iso, toLoadError } from '../api/openf1.ts';
+import type { CarData, LapData, LoadError, LocationData, Session } from '../api/openf1.ts';
 import type { CarPointRow } from '../components/TelemetryChart.tsx';
 import type { CircuitPoint } from '../components/TrackMap.tsx';
 import type { LocationStore } from './locationStore.ts';
@@ -10,13 +10,11 @@ import type { Lap, RawData } from './timing.ts';
 /** 終了したセッションの基本データ。切り替えて戻った時に、回数制限のあるAPIを再び呼ばないために保持する */
 const finished = new Map<string, unknown[]>();
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-export interface SessionData { raw: RawData; loading: boolean; error: string }
+export interface SessionData { raw: RawData; loading: boolean; error: LoadError | null }
 
 /** セッション1つ分のタイミングデータ。live の間は差分をポーリングする */
 export function useSessionData(session: Session, live: boolean, store: LocationStore): SessionData {
-  const [state, setState] = useState<SessionData>({ raw: EMPTY_RAW, loading: true, error: '' });
+  const [state, setState] = useState<SessionData>({ raw: EMPTY_RAW, loading: true, error: null });
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -91,7 +89,7 @@ export function useSessionData(session: Session, live: boolean, store: LocationS
         every(12_000, () => append('race_control'));
         every(30_000, () => Promise.all([append('pit'), load('stints', 5)]));
       } catch (e) {
-        if (!signal.aborted) setState(s => ({ ...s, loading: false, error: message(e) }));
+        if (!signal.aborted) setState(s => ({ ...s, loading: false, error: toLoadError(e) }));
       }
     })();
     return () => ctrl.abort();

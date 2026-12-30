@@ -114,6 +114,13 @@ const PER_MINUTE = LIVE_ENABLED ? 58 : 29;
 /** セッション開催中など、無料アクセスが制限されている */
 export class RestrictedError extends Error {}
 
+/** 画面の言語を切り替えても訳し直せるよう、文言ではなく種類で持つ */
+export interface LoadError { restricted: boolean; detail: string }
+export const toLoadError = (e: unknown): LoadError => ({
+  restricted: e instanceof RestrictedError,
+  detail: e instanceof Error ? e.message : String(e),
+});
+
 interface Job { priority: number; signal?: AbortSignal; run: () => void; cancel: () => void }
 
 const queue: Job[] = [];
@@ -169,9 +176,9 @@ export async function fetchRows<T>(endpoint: string, query: string, opt: FetchOp
     }
     if (res.status === 404) return []; // OpenF1 は該当データなしを 404 で返す
     if (res.status === 401 || res.status === 403) {
-      throw new RestrictedError('OpenF1の無料アクセスが制限されています。');
+      throw new RestrictedError(`HTTP ${res.status}`);
     }
-    if (!res.ok) throw new Error(`OpenF1 APIエラー (${res.status})`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data: unknown = await res.json();
     return Array.isArray(data) ? (data as T[]) : [];
   }
