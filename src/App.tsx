@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { LIVE_ENABLED, RestrictedError, fetchRows } from './api/openf1.ts';
-import type { Session } from './api/openf1.ts';
+import { LIVE_ENABLED, fetchRows, toLoadError } from './api/openf1.ts';
+import type { LoadError, Session } from './api/openf1.ts';
 import { SessionView } from './components/SessionView.tsx';
+import { setLang, useLang, useMessages } from './lib/i18n.ts';
+import type { Lang } from './lib/i18n.ts';
 import { courseLabel, sessionLabel } from './lib/labels.ts';
 import './App.css';
 
@@ -23,6 +25,8 @@ async function loadYear(year: number): Promise<Session[]> {
 }
 
 export default function App() {
+  const lang = useLang();
+  const msg = useMessages();
   const [thisYear] = useState(() => new Date().getFullYear());
   const [year, setYear] = useState(thisYear);
   const [auto, setAuto] = useState(true);
@@ -30,7 +34,7 @@ export default function App() {
   const [byYear, setByYear] = useState<Record<number, Session[]>>({});
   const [picked, setPicked] = useState<Session | null>(null);
   const [view, setView] = useState<'replay' | 'result'>('replay');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<LoadError | null>(null);
 
   const refresh = useCallback(async (target: number, follow: boolean) => {
     try {
@@ -48,7 +52,7 @@ export default function App() {
       const loaded = rows;
       setByYear(m => ({ ...m, [y]: loaded }));
       setNow(Date.now());
-      setNotice('');
+      setNotice(null);
       if (follow) {
         setYear(y);
         if (latest) setPicked(p => (p?.session_key === latest.session_key ? p : latest));
@@ -56,9 +60,7 @@ export default function App() {
         setPicked(p => (p?.year === y ? p : latest ?? null));
       }
     } catch (e) {
-      setNotice(e instanceof RestrictedError
-        ? 'セッション開催中は無料枠でデータを取得できません。終了の約30分後から自動で再開します。'
-        : `セッション一覧を取得できませんでした。5分ごとに再試行します。(${e instanceof Error ? e.message : String(e)})`);
+      setNotice(toLoadError(e));
     }
   }, []);
 
@@ -99,20 +101,20 @@ export default function App() {
     <div className="app">
       <header>
         <h1>F1 Log Viewer</h1>
-        <select id="year" aria-label="年" value={year} onChange={e => chooseYear(Number(e.target.value))}>
+        <select id="year" aria-label={msg.year} value={year} onChange={e => chooseYear(Number(e.target.value))}>
           {Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => thisYear - i).map(y => <option key={y}>{y}</option>)}
         </select>
         <select
           id="course"
-          aria-label="コース"
+          aria-label={msg.course}
           value={picked?.meeting_key ?? ''}
           disabled={!courses.length}
           onChange={e => chooseCourse(Number(e.target.value))}
         >
-          {!courses.length && <option value="">セッションなし</option>}
-          {courses.map(s => <option key={s.meeting_key} value={s.meeting_key}>{courseLabel(s)}</option>)}
+          {!courses.length && <option value="">{msg.noSessions}</option>}
+          {courses.map(s => <option key={s.meeting_key} value={s.meeting_key}>{courseLabel(s, msg)}</option>)}
         </select>
-        <div className="tabs" role="group" aria-label="セッション">
+        <div className="tabs" role="group" aria-label={msg.session}>
           {sessions.map(s => (
             <button
               key={s.session_key}
@@ -120,25 +122,29 @@ export default function App() {
               aria-pressed={s.session_key === picked?.session_key}
               onClick={() => choose(s)}
             >
-              {sessionLabel(s)}
+              {sessionLabel(s, msg)}
             </button>
           ))}
         </div>
         {picked && (
-          <div className="tabs" role="group" aria-label="表示">
-            <button type="button" aria-pressed={view === 'replay'} onClick={() => setView('replay')}>リプレイ</button>
-            <button type="button" aria-pressed={view === 'result'} onClick={() => setView('result')}>結果</button>
+          <div className="tabs" role="group" aria-label={msg.view}>
+            <button type="button" aria-pressed={view === 'replay'} onClick={() => setView('replay')}>{msg.replay}</button>
+            <button type="button" aria-pressed={view === 'result'} onClick={() => setView('result')}>{msg.result}</button>
           </div>
         )}
         <label className="auto">
           <input id="auto" type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
-          最新を自動表示
+          {msg.autoLatest}
         </label>
+        <select id="lang" className="lang" aria-label={msg.language} value={lang} onChange={e => setLang(e.target.value as Lang)}>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+        </select>
       </header>
-      {notice && <p className="notice" role="status">{notice}</p>}
+      {notice && <p className="notice" role="status">{notice.restricted ? msg.restrictedList : msg.listFailed(notice.detail)}</p>}
       {picked
         ? <SessionView key={picked.session_key} session={picked} view={view} live={LIVE_ENABLED && inWindow(picked, now)} />
-        : <main className="blank">{notice ? '' : 'セッション一覧を読み込んでいます…'}</main>}
+        : <main className="blank">{notice ? '' : msg.loadingList}</main>}
     </div>
   );
 }
